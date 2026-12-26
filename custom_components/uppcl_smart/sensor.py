@@ -25,8 +25,8 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import UppclConfigEntry
-from .const import DOMAIN
-from .coordinator import UppclDataCoordinator, UppclSnapshot
+from .const import CONF_EXPORT_RATE, CONF_IMPORT_RATE, DOMAIN
+from .coordinator import UppclDataCoordinator, UppclSnapshot, _parse_date
 
 INR = "INR"
 KVAH = "kVAh"
@@ -40,6 +40,9 @@ class UppclSensorDescription(SensorEntityDescription):
     value_fn: Callable[[UppclSnapshot], Any]
     attrs_fn: Callable[[UppclSnapshot], dict[str, Any]] | None = None
     only_connection_type: str | None = None
+    requires_import_rate: bool = False
+    requires_export_rate: bool = False
+    requires_any_rate: bool = False
 
 
 CORE_SENSORS: tuple[UppclSensorDescription, ...] = (
@@ -294,6 +297,129 @@ CORE_SENSORS: tuple[UppclSensorDescription, ...] = (
         suggested_display_precision=3,
         value_fn=lambda s: s.year_latest_power_factor,
     ),
+    # Last completed month (from groupBy=year rollup)
+    UppclSensorDescription(
+        key="last_month_import_kwh",
+        translation_key="last_month_import_kwh",
+        device_class=SensorDeviceClass.ENERGY,
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        state_class=SensorStateClass.TOTAL,
+        suggested_display_precision=2,
+        value_fn=lambda s: s.last_month_import_kwh,
+        attrs_fn=lambda s: (
+            {"month": s.last_month_date.isoformat()[:7]} if s.last_month_date else {}
+        ),
+    ),
+    UppclSensorDescription(
+        key="last_month_export_kwh",
+        translation_key="last_month_export_kwh",
+        device_class=SensorDeviceClass.ENERGY,
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        state_class=SensorStateClass.TOTAL,
+        suggested_display_precision=2,
+        value_fn=lambda s: s.last_month_export_kwh,
+        attrs_fn=lambda s: (
+            {"month": s.last_month_date.isoformat()[:7]} if s.last_month_date else {}
+        ),
+    ),
+    UppclSensorDescription(
+        key="last_month_net_kwh",
+        translation_key="last_month_net_kwh",
+        device_class=SensorDeviceClass.ENERGY,
+        native_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        state_class=SensorStateClass.TOTAL,
+        suggested_display_precision=2,
+        value_fn=lambda s: s.last_month_net_kwh,
+    ),
+    UppclSensorDescription(
+        key="last_month_power_factor",
+        translation_key="last_month_power_factor",
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=3,
+        value_fn=lambda s: s.last_month_power_factor,
+    ),
+    # Estimated tariff-based costs (enabled via integration Configure menu)
+    UppclSensorDescription(
+        key="latest_import_cost",
+        translation_key="latest_import_cost",
+        device_class=SensorDeviceClass.MONETARY,
+        native_unit_of_measurement=INR,
+        suggested_display_precision=2,
+        requires_import_rate=True,
+        value_fn=lambda s: s.latest_import_cost,
+    ),
+    UppclSensorDescription(
+        key="latest_export_credit",
+        translation_key="latest_export_credit",
+        device_class=SensorDeviceClass.MONETARY,
+        native_unit_of_measurement=INR,
+        suggested_display_precision=2,
+        requires_export_rate=True,
+        value_fn=lambda s: s.latest_export_credit,
+    ),
+    UppclSensorDescription(
+        key="latest_net_cost",
+        translation_key="latest_net_cost",
+        device_class=SensorDeviceClass.MONETARY,
+        native_unit_of_measurement=INR,
+        suggested_display_precision=2,
+        requires_any_rate=True,
+        value_fn=lambda s: s.latest_net_cost,
+    ),
+    UppclSensorDescription(
+        key="month_import_cost",
+        translation_key="month_import_cost",
+        device_class=SensorDeviceClass.MONETARY,
+        native_unit_of_measurement=INR,
+        suggested_display_precision=2,
+        requires_import_rate=True,
+        value_fn=lambda s: s.month_import_cost,
+    ),
+    UppclSensorDescription(
+        key="month_export_credit",
+        translation_key="month_export_credit",
+        device_class=SensorDeviceClass.MONETARY,
+        native_unit_of_measurement=INR,
+        suggested_display_precision=2,
+        requires_export_rate=True,
+        value_fn=lambda s: s.month_export_credit,
+    ),
+    UppclSensorDescription(
+        key="month_net_cost",
+        translation_key="month_net_cost",
+        device_class=SensorDeviceClass.MONETARY,
+        native_unit_of_measurement=INR,
+        suggested_display_precision=2,
+        requires_any_rate=True,
+        value_fn=lambda s: s.month_net_cost,
+    ),
+    UppclSensorDescription(
+        key="year_import_cost",
+        translation_key="year_import_cost",
+        device_class=SensorDeviceClass.MONETARY,
+        native_unit_of_measurement=INR,
+        suggested_display_precision=2,
+        requires_import_rate=True,
+        value_fn=lambda s: s.year_import_cost,
+    ),
+    UppclSensorDescription(
+        key="year_export_credit",
+        translation_key="year_export_credit",
+        device_class=SensorDeviceClass.MONETARY,
+        native_unit_of_measurement=INR,
+        suggested_display_precision=2,
+        requires_export_rate=True,
+        value_fn=lambda s: s.year_export_credit,
+    ),
+    UppclSensorDescription(
+        key="year_net_cost",
+        translation_key="year_net_cost",
+        device_class=SensorDeviceClass.MONETARY,
+        native_unit_of_measurement=INR,
+        suggested_display_precision=2,
+        requires_any_rate=True,
+        value_fn=lambda s: s.year_net_cost,
+    ),
     # Rolling history highlights
     UppclSensorDescription(
         key="best_export_day_kwh",
@@ -506,6 +632,33 @@ CORE_SENSORS: tuple[UppclSensorDescription, ...] = (
         value_fn=lambda s: s.site.get("dataSource"),
     ),
     UppclSensorDescription(
+        key="solution_name",
+        translation_key="solution_name",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda s: s.site.get("solutionName"),
+    ),
+    UppclSensorDescription(
+        key="meter_installation_date",
+        translation_key="meter_installation_date",
+        device_class=SensorDeviceClass.DATE,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda s: _parse_date(s.site.get("meterInstallationDate")),
+    ),
+    UppclSensorDescription(
+        key="connection_date",
+        translation_key="connection_date",
+        device_class=SensorDeviceClass.DATE,
+        entity_category=EntityCategory.DIAGNOSTIC,
+        value_fn=lambda s: _parse_date(s.site.get("connectionDate")),
+    ),
+    UppclSensorDescription(
+        key="paperless_bill",
+        translation_key="paperless_bill",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
+        value_fn=lambda s: s.site.get("isPaperlessBillEnabled"),
+    ),
+    UppclSensorDescription(
         key="session_expires",
         translation_key="session_expires",
         device_class=SensorDeviceClass.TIMESTAMP,
@@ -551,12 +704,19 @@ async def async_setup_entry(
     """Set up UPPCL Smart Meter sensors."""
     coordinator = entry.runtime_data
     snapshot = coordinator.data
+    import_rate = float(entry.options.get(CONF_IMPORT_RATE, 0.0) or 0.0)
+    export_rate = float(entry.options.get(CONF_EXPORT_RATE, 0.0) or 0.0)
 
     entities: list[SensorEntity] = [
         UppclSensorEntity(coordinator, desc)
         for desc in CORE_SENSORS
-        if desc.only_connection_type is None
-        or desc.only_connection_type == coordinator.connection_type
+        if (
+            desc.only_connection_type is None
+            or desc.only_connection_type == coordinator.connection_type
+        )
+        and (not desc.requires_import_rate or import_rate > 0)
+        and (not desc.requires_export_rate or export_rate > 0)
+        and (not desc.requires_any_rate or import_rate > 0 or export_rate > 0)
     ]
 
     if snapshot and snapshot.appliances_kwh:

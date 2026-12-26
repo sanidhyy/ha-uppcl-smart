@@ -42,6 +42,10 @@ CONF_CONNECTION_TYPE = "connection_type"
 CONF_DATA_SOURCE = "data_source"
 CONF_SESSION_EXPIRES_AT = "session_expires_at"
 
+# Options keys
+CONF_IMPORT_RATE = "import_rate"
+CONF_EXPORT_RATE = "export_rate"
+
 # HTTP / API defaults
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "

@@ -5,7 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigFlow,
+    ConfigFlowResult,
+    OptionsFlow,
+)
+from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
     TextSelector,
@@ -21,6 +27,8 @@ from .const import (
     CONF_DATA_SOURCE,
     CONF_DEVICE_ID,
     CONF_DISCOM,
+    CONF_EXPORT_RATE,
+    CONF_IMPORT_RATE,
     CONF_JWT,
     CONF_SESSION_EXPIRES_AT,
     CONF_SITE_ID,
@@ -78,6 +86,12 @@ class UppclSmartConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle config flow for UPPCL Smart Meter."""
 
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+        """Return the options flow for configuring tariff rates."""
+        return UppclOptionsFlow()
 
     def __init__(self) -> None:
         """Initialize flow state."""
@@ -232,3 +246,34 @@ class UppclSmartConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="reauth_confirm", data_schema=schema, errors=errors
         )
+
+
+class UppclOptionsFlow(OptionsFlow):
+    """Handle tariff rate options for estimated cost tracking."""
+
+    async def async_step_init(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Configure optional import/export rates in currency per kWh."""
+        if user_input is not None:
+            return self.async_create_entry(
+                title="",
+                data={
+                    CONF_IMPORT_RATE: float(user_input.get(CONF_IMPORT_RATE) or 0.0),
+                    CONF_EXPORT_RATE: float(user_input.get(CONF_EXPORT_RATE) or 0.0),
+                },
+            )
+
+        current_import = float(self.config_entry.options.get(CONF_IMPORT_RATE, 0.0))
+        current_export = float(self.config_entry.options.get(CONF_EXPORT_RATE, 0.0))
+        schema = vol.Schema(
+            {
+                vol.Optional(CONF_IMPORT_RATE, default=current_import): vol.All(
+                    vol.Coerce(float), vol.Range(min=0.0, max=100.0)
+                ),
+                vol.Optional(CONF_EXPORT_RATE, default=current_export): vol.All(
+                    vol.Coerce(float), vol.Range(min=0.0, max=100.0)
+                ),
+            }
+        )
+        return self.async_show_form(step_id="init", data_schema=schema)

@@ -6,6 +6,8 @@ from datetime import date
 
 from custom_components.uppcl_smart.const import REDACT_KEYS
 from custom_components.uppcl_smart.coordinator import (
+    _compute_cost,
+    _compute_net_cost,
     _extract_appliances,
     _extract_budget_value,
     _parse_date,
@@ -157,3 +159,14 @@ def test_helper_parsers() -> None:
         "deviceId",
         "userId",
     } <= REDACT_KEYS
+
+
+def test_cost_helpers() -> None:
+    """Tariff helpers return None when disabled and round cleanly when enabled."""
+    assert _compute_cost(3.814, 0.0) is None
+    assert _compute_cost(None, 6.5) is None
+    assert _compute_cost(3.814, 6.5) == 24.79
+    assert _compute_cost(3.126, 6.5) == 20.32
+    assert _compute_net_cost(24.79, 20.32) == 4.47
+    assert _compute_net_cost(None, 20.32) == -20.32
+    assert _compute_net_cost(None, None) is None

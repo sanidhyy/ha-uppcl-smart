@@ -18,6 +18,8 @@ from .api import EndpointProbe, UppclApiClient, UppclAuthError, UppclError
 from .const import (
     AGGREGATE_LOOKBACK_DAYS,
     CONF_COOKIE,
+    CONF_EXPORT_RATE,
+    CONF_IMPORT_RATE,
     CONF_SESSION_EXPIRES_AT,
     DOMAIN,
     IST,
@@ -180,6 +182,23 @@ class UppclSnapshot:
     year_net_kwh: float | None = None
     year_net_kvah: float | None = None
     year_latest_power_factor: float | None = None
+    last_month_import_kwh: float | None = None
+    last_month_export_kwh: float | None = None
+    last_month_net_kwh: float | None = None
+    last_month_power_factor: float | None = None
+    last_month_date: date | None = None
+    import_rate: float = 0.0
+    export_rate: float = 0.0
+    currency: str = "INR"
+    latest_import_cost: float | None = None
+    latest_export_credit: float | None = None
+    latest_net_cost: float | None = None
+    month_import_cost: float | None = None
+    month_export_credit: float | None = None
+    month_net_cost: float | None = None
+    year_import_cost: float | None = None
+    year_export_credit: float | None = None
+    year_net_cost: float | None = None
     best_export_day_kwh: float | None = None
     best_export_day_date: date | None = None
     highest_import_day_kwh: float | None = None
@@ -218,6 +237,22 @@ def parse_daily_rows(rows: list[dict[str, Any]]) -> list[DailyEnergyPoint]:
             voltage=_to_float(row.get("voltage")),
         )
     return [by_day[d] for d in sorted(by_day)]
+
+
+def _compute_cost(kwh: float | None, rate: float) -> float | None:
+    """Multiply kWh by tariff rate when rate is positive."""
+    if kwh is None or rate <= 0:
+        return None
+    return round(kwh * rate, 2)
+
+
+def _compute_net_cost(
+    import_cost: float | None, export_credit: float | None
+) -> float | None:
+    """Compute net cost (import_cost - export_credit) when either side exists."""
+    if import_cost is None and export_credit is None:
+        return None
+    return round((import_cost or 0.0) - (export_credit or 0.0), 2)
 
 
 def _sum_optional(values: list[float | None]) -> float | None:
@@ -565,6 +600,29 @@ class UppclDataCoordinator(DataUpdateCoordinator[UppclSnapshot]):
         ]
         year_latest_pf = year_pf_values[-1] if year_pf_values else None
 
+        # Latest completed month from groupBy=year response (zero extra calls).
+        prev_month_candidates = [
+            pt
+            for pt in year_rows
+            if (pt.day.year, pt.day.month) < (today.year, today.month)
+        ]
+        last_month_pt = prev_month_candidates[-1] if prev_month_candidates else None
+
+        # Optional tariff-based estimated costs.
+        import_rate = float(self.entry.options.get(CONF_IMPORT_RATE, 0.0) or 0.0)
+        export_rate = float(self.entry.options.get(CONF_EXPORT_RATE, 0.0) or 0.0)
+        currency = str(getattr(self.hass.config, "currency", None) or "INR")
+        latest_import_cost = _compute_cost(
+            latest_day.import_kwh if latest_day else None, import_rate
+        )
+        latest_export_credit = _compute_cost(
+            latest_day.export_kwh if latest_day else None, export_rate
+        )
+        month_import_cost = _compute_cost(month_import_kwh, import_rate)
+        month_export_credit = _compute_cost(month_export_kwh, export_rate)
+        year_import_cost = _compute_cost(year_import_kwh, import_rate)
+        year_export_credit = _compute_cost(year_export_kwh, export_rate)
+
         # Best export & highest import days in the fetched daily window.
         best_export_pt = max(
             (p for p in daily_series if p.export_kwh is not None),
@@ -609,6 +667,31 @@ class UppclDataCoordinator(DataUpdateCoordinator[UppclSnapshot]):
             year_net_kwh=year_net_kwh,
             year_net_kvah=year_net_kvah,
             year_latest_power_factor=year_latest_pf,
+            last_month_import_kwh=(
+                last_month_pt.import_kwh if last_month_pt else None
+            ),
+            last_month_export_kwh=(
+                last_month_pt.export_kwh if last_month_pt else None
+            ),
+            last_month_net_kwh=last_month_pt.net_kwh if last_month_pt else None,
+            last_month_power_factor=(
+                last_month_pt.power_factor if last_month_pt else None
+            ),
+            last_month_date=last_month_pt.day if last_month_pt else None,
+            import_rate=import_rate,
+            export_rate=export_rate,
+            currency=currency,
+            latest_import_cost=latest_import_cost,
+            latest_export_credit=latest_export_credit,
+            latest_net_cost=_compute_net_cost(
+                latest_import_cost, latest_export_credit
+            ),
+            month_import_cost=month_import_cost,
+            month_export_credit=month_export_credit,
+            month_net_cost=_compute_net_cost(month_import_cost, month_export_credit),
+            year_import_cost=year_import_cost,
+            year_export_credit=year_export_credit,
+            year_net_cost=_compute_net_cost(year_import_cost, year_export_credit),
             best_export_day_kwh=(
                 round(best_export_pt.export_kwh, 3)
                 if best_export_pt and best_export_pt.export_kwh is not None
@@ -637,14 +720,24 @@ class UppclDataCoordinator(DataUpdateCoordinator[UppclSnapshot]):
         )
 
         if daily_series:
-            await self._async_import_statistics(daily_series)
+            await self._async_import_statistics(
+                daily_series,
+                import_rate=import_rate,
+                export_rate=export_rate,
+                currency=currency,
+            )
 
         return snapshot
 
     async def _async_import_statistics(
-        self, daily_series: list[DailyEnergyPoint]
+        self,
+        daily_series: list[DailyEnergyPoint],
+        *,
+        import_rate: float = 0.0,
+        export_rate: float = 0.0,
+        currency: str = "INR",
     ) -> None:
-        """Import daily import/export counters as external Recorder statistics."""
+        """Import daily energy and optional cost counters as Recorder statistics."""
         if "recorder" not in self.hass.config.components:
             return
         try:
@@ -667,13 +760,15 @@ class UppclDataCoordinator(DataUpdateCoordinator[UppclSnapshot]):
         except ImportError:
             mean_type_kwargs = {"has_mean": False}
 
-        metrics: list[tuple[str, str, str, str | None, str]] = [
+        metrics: list[tuple[str, str, str, str | None, str, float, int]] = [
             (
                 "grid_import_kwh",
                 "UPPCL Grid Import (kWh)",
                 UnitOfEnergy.KILO_WATT_HOUR,
                 "energy",
                 "import_kwh",
+                1.0,
+                3,
             ),
             (
                 "grid_export_kwh",
@@ -681,6 +776,8 @@ class UppclDataCoordinator(DataUpdateCoordinator[UppclSnapshot]):
                 UnitOfEnergy.KILO_WATT_HOUR,
                 "energy",
                 "export_kwh",
+                1.0,
+                3,
             ),
             (
                 "grid_import_kvah",
@@ -688,6 +785,8 @@ class UppclDataCoordinator(DataUpdateCoordinator[UppclSnapshot]):
                 "kVAh",
                 None,
                 "import_kvah",
+                1.0,
+                3,
             ),
             (
                 "grid_export_kvah",
@@ -695,8 +794,34 @@ class UppclDataCoordinator(DataUpdateCoordinator[UppclSnapshot]):
                 "kVAh",
                 None,
                 "export_kvah",
+                1.0,
+                3,
             ),
         ]
+        if import_rate > 0:
+            metrics.append(
+                (
+                    "grid_import_cost",
+                    f"UPPCL Grid Import Cost ({currency})",
+                    currency,
+                    None,
+                    "import_kwh",
+                    import_rate,
+                    2,
+                )
+            )
+        if export_rate > 0:
+            metrics.append(
+                (
+                    "grid_export_compensation",
+                    f"UPPCL Grid Export Compensation ({currency})",
+                    currency,
+                    None,
+                    "export_kwh",
+                    export_rate,
+                    2,
+                )
+            )
 
         earliest_dt = datetime(
             daily_series[0].day.year,
@@ -708,7 +833,7 @@ class UppclDataCoordinator(DataUpdateCoordinator[UppclSnapshot]):
         )
         recorder = get_instance(self.hass)
 
-        for key, name, unit, unit_class, attr in metrics:
+        for key, name, unit, unit_class, attr, multiplier, precision in metrics:
             stat_id = self.stat_id(key)
             # Anchor the running sum immediately before our earliest fetched day
             # so repeated updates stay monotonic without resetting historical totals.
@@ -735,10 +860,11 @@ class UppclDataCoordinator(DataUpdateCoordinator[UppclSnapshot]):
             stats: list[StatisticData] = []
             running_sum = baseline
             for point in daily_series:
-                val = getattr(point, attr)
-                if val is None:
+                raw_val = getattr(point, attr)
+                if raw_val is None:
                     continue
-                running_sum = round(running_sum + val, 3)
+                val = round(raw_val * multiplier, precision)
+                running_sum = round(running_sum + val, precision)
                 # 00:00 UTC is 05:30 IST on the same calendar day and satisfies
                 # Recorder's top-of-hour UTC timestamp requirement.
                 start_dt = datetime(
