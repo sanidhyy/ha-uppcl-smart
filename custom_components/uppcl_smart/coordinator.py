@@ -759,11 +759,10 @@ class UppclDataCoordinator(DataUpdateCoordinator[UppclSnapshot]):
                 "name": name,
                 "source": DOMAIN,
                 "statistic_id": stat_id,
+                "unit_class": unit_class,
                 "unit_of_measurement": unit,
                 **mean_type_kwargs,
             }
-            if unit_class is not None:
-                meta_kwargs["unit_class"] = unit_class
             try:
                 metadata = StatisticMetaData(**meta_kwargs)
             except TypeError:
