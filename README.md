@@ -10,13 +10,13 @@ Read-only Home Assistant custom integration for UPPCL SMART smart meters (`uppcl
   - Best export day and highest import day over the ~145-day rolling window.
 - **Accurate Energy dashboard history:** Imports daily `kWh` and `kVAh` readings as external Recorder statistics (`uppcl_smart:<slug>_grid_import_kwh`, `uppcl_smart:<slug>_grid_export_kwh`, etc.) anchored to each row's actual `measureTime` date, rather than dumping delayed utility totals onto today.
 - **Additional verified read endpoints** (each fails gracefully in isolation if empty/unsupported for your connection type):
-  - Prepaid (`site/prepaidBalance`, `bill/search` daily bills) or postpaid (`site/outstandingBalance`, `bill/billHistory` monthly invoices)
-  - Payment history (`payment/v2/search`)
+  - Prepaid (`site/prepaidBalance`) or postpaid (`site/outstandingBalance`) balance
   - Solar trend (`site/solarTrend`)
   - Usage budget (`connectionbudget/search`)
   - Meter alarms, app alerts, open helpdesk tickets
   - Appliance disaggregation (`dadata/v2/search`) — created only when non-empty
   - Maintenance/downtime announcements
+  - *(Note: `user/search`, `bill/search`, `bill/billHistory`, and `payment/v2/search` now require encrypted request payloads on UPPCL's portal and are skipped during normal polling.)*
 - **Diagnostics:** Downloadable redacted diagnostics dump containing endpoint probe statuses and response **key names** (never values, cookies, IDs, or personal details).
 
 ## Authentication
@@ -24,7 +24,7 @@ Read-only Home Assistant custom integration for UPPCL SMART smart meters (`uppcl
 1. Sign in to `https://uppcl.sem.jio.com/uppclsmart/` normally in your browser.
 2. Open DevTools -> Network, click any authenticated request to `/accounts/api/...`, and copy its `Cookie` request header.
 3. Paste that value into the **Browser Cookie header** field when adding the integration.
-4. Home Assistant keeps the session alive automatically by calling `POST /accounts/api/auth/refresh` before expiry (valid for up to **60 days** from sign-in) and prompts you to **Reauthenticate** once the 60-day window ends.
+4. Home Assistant tracks expiry from the `jps_session_*` cookie, calls `POST /accounts/api/auth/refresh` before expiry (when the account has a refresh cookie, up to 60 days; web sessions without a refresh cookie last ~24 hours), and prompts you to **Reauthenticate** when expired.
 
 ## Credits
 

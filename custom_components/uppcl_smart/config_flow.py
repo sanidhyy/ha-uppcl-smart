@@ -49,6 +49,7 @@ def _entry_data_from_site(
     jwt: str | None,
     user_id: str | None,
     session_expires_at: float | None,
+    tenant_code: str = DEFAULT_TENANT_CODE,
 ) -> dict[str, Any]:
     data: dict[str, Any] = {
         CONF_COOKIE: cookie,
@@ -58,7 +59,9 @@ def _entry_data_from_site(
         ),
         CONF_DEVICE_ID: str(site.get("deviceId") or ""),
         CONF_TENANT_ID: str(site.get("tenantId") or ""),
-        CONF_TENANT_CODE: str(site.get("tenantCode") or DEFAULT_TENANT_CODE),
+        # Always keep the portal header UUID (never site["tenantCode"], which
+        # fails auth with HTTP 401 Invalid token on eventsummary/etc.).
+        CONF_TENANT_CODE: tenant_code or DEFAULT_TENANT_CODE,
         CONF_DISCOM: str(site.get("discom") or ""),
         CONF_USER_ID: str(site.get("userId") or user_id or ""),
         CONF_CONNECTION_TYPE: str(site.get("connectionType") or "unknown").lower(),
@@ -82,6 +85,7 @@ class UppclSmartConfigFlow(ConfigFlow, domain=DOMAIN):
         self._cookie: str = ""
         self._jwt: str | None = None
         self._user_id: str | None = None
+        self._tenant_code: str = DEFAULT_TENANT_CODE
         self._session_expires_at: float | None = None
         self._reauth_entry: ConfigEntry | None = None
 
@@ -122,6 +126,7 @@ class UppclSmartConfigFlow(ConfigFlow, domain=DOMAIN):
                     self._cookie = client.cookie_header
                     self._jwt = jwt
                     self._user_id = user_id
+                    self._tenant_code = tenant_code
                     self._session_expires_at = client.session_expires_at
                     if len(sites) == 1:
                         return await self._create_entry_for_site(sites[0])
@@ -160,6 +165,7 @@ class UppclSmartConfigFlow(ConfigFlow, domain=DOMAIN):
             self._jwt,
             self._user_id,
             self._session_expires_at,
+            self._tenant_code,
         )
         unique_id = data[CONF_CONNECTION_ID] or data[CONF_DEVICE_ID]
         await self.async_set_unique_id(unique_id)

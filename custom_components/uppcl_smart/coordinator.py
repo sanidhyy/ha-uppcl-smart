@@ -319,10 +319,12 @@ class UppclDataCoordinator(DataUpdateCoordinator[UppclSnapshot]):
         )
         self.device_id = str(site.get("deviceId") or "")
         self.tenant_id = str(site.get("tenantId") or "")
-        self.tenant_code = str(site.get("tenantCode") or client.tenant_code)
+        # Keep the portal's tenantid header UUID (DEFAULT_TENANT_CODE unless
+        # explicitly overridden by the user). site["tenantCode"] is a separate
+        # backend identifier and causes HTTP 401 Invalid token in headers.
+        self.tenant_code = client.tenant_code
         self.user_id = str(site.get("userId") or "")
         self.connection_type = str(site.get("connectionType") or "unknown").lower()
-        self.client.set_tenant_code(self.tenant_code)
         self._stat_slug = _slugify(self.connection_id or self.device_id or "meter")
 
     def stat_id(self, metric: str) -> str:
@@ -408,6 +410,9 @@ class UppclDataCoordinator(DataUpdateCoordinator[UppclSnapshot]):
             solar_count, solar_latest = _parse_solar_trend(solar_raw)
 
             # Billing & balance (branch on prepaid vs postpaid).
+            # Note: bill/search, bill/billHistory, and payment/v2/search now
+            # require encrypted request payloads on UPPCL's portal (HTTP 400),
+            # so only the live JSON balance endpoints are polled here.
             billing = BillingSummary()
             if self.connection_type == "prepaid":
                 pre_raw, p = await self.client.async_get_prepaid_balance(
@@ -420,21 +425,6 @@ class UppclDataCoordinator(DataUpdateCoordinator[UppclSnapshot]):
                         or pre_raw.get("balance")
                         or pre_raw.get("amount")
                     )
-                daily_bills, p = await self.client.async_get_daily_bills(
-                    self.connection_id,
-                    self.tenant_id,
-                    now - timedelta(days=31),
-                    now,
-                )
-                probes.append(p)
-                if daily_bills:
-                    latest_bill = daily_bills[-1]
-                    billing.latest_daily_charge = _to_float(
-                        latest_bill.get("daily_chg")
-                    )
-                    billing.latest_daily_closing_balance = _to_float(
-                        latest_bill.get("closing_bal")
-                    )
             else:
                 out_raw, p = await self.client.async_get_outstanding_balance(
                     self.connection_id, self.tenant_id
@@ -444,49 +434,6 @@ class UppclDataCoordinator(DataUpdateCoordinator[UppclSnapshot]):
                     billing.outstanding_balance = _to_float(
                         out_raw.get("outstandingAmount") or out_raw.get("amount")
                     )
-                invoices, p = await self.client.async_get_bill_history(
-                    self.connection_id,
-                    self.tenant_id,
-                    now - timedelta(days=365),
-                    now,
-                )
-                probes.append(p)
-                billing.invoice_count = len(invoices)
-                if invoices:
-                    sorted_inv = sorted(
-                        invoices,
-                        key=lambda item: _parse_date(item.get("bill_dt")) or date.min,
-                    )
-                    latest_inv = sorted_inv[-1]
-                    billing.latest_invoice_amount = _to_float(
-                        latest_inv.get("bill_amt")
-                    )
-                    billing.latest_invoice_date = _parse_date(latest_inv.get("bill_dt"))
-                    billing.latest_due_date = _parse_date(latest_inv.get("due_dt"))
-                    billing.latest_invoice_paid_amount = _to_float(
-                        latest_inv.get("payment_amt")
-                    )
-                    billing.latest_invoice_paid_date = _parse_date(
-                        latest_inv.get("payment_dt")
-                    )
-
-            # Payments.
-            payments, p = await self.client.async_get_payments(
-                self.connection_id, self.tenant_id
-            )
-            probes.append(p)
-            if payments:
-                sorted_pay = sorted(
-                    payments,
-                    key=lambda item: _parse_date(item.get("payment_dt")) or date.min,
-                )
-                latest_pay = sorted_pay[-1]
-                billing.latest_payment_amount = _to_float(latest_pay.get("amt"))
-                billing.latest_payment_date = _parse_date(latest_pay.get("payment_dt"))
-                status = latest_pay.get("status")
-                billing.latest_payment_status = str(status) if status else None
-                channel = latest_pay.get("channel") or latest_pay.get("payment_type")
-                billing.latest_payment_channel = str(channel) if channel else None
 
             # Budget.
             budget_raw, p = await self.client.async_get_budget(
@@ -575,11 +522,34 @@ class UppclDataCoordinator(DataUpdateCoordinator[UppclSnapshot]):
             else None
         )
 
-        # Year-to-date rollups from monthly series.
-        year_import_kwh = _sum_optional([p.import_kwh for p in year_rows])
-        year_import_kvah = _sum_optional([p.import_kvah for p in year_rows])
-        year_export_kwh = _sum_optional([p.export_kwh for p in year_rows])
-        year_export_kvah = _sum_optional([p.export_kvah for p in year_rows])
+        # Year-to-date rollups from monthly series (plus current month when not
+        # yet closed/rolled into UPPCL's groupBy=year response).
+        year_months = {(p.day.year, p.day.month) for p in year_rows}
+        include_current_month = (today.year, today.month) not in year_months
+        year_import_kwh = _sum_optional(
+            [
+                *[p.import_kwh for p in year_rows],
+                *([month_import_kwh] if include_current_month else []),
+            ]
+        )
+        year_import_kvah = _sum_optional(
+            [
+                *[p.import_kvah for p in year_rows],
+                *([month_import_kvah] if include_current_month else []),
+            ]
+        )
+        year_export_kwh = _sum_optional(
+            [
+                *[p.export_kwh for p in year_rows],
+                *([month_export_kwh] if include_current_month else []),
+            ]
+        )
+        year_export_kvah = _sum_optional(
+            [
+                *[p.export_kvah for p in year_rows],
+                *([month_export_kvah] if include_current_month else []),
+            ]
+        )
         year_net_kwh = (
             round(year_import_kwh - year_export_kwh, 3)
             if year_import_kwh is not None and year_export_kwh is not None

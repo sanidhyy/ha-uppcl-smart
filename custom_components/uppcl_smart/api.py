@@ -85,6 +85,21 @@ def format_cookie_header(cookies: dict[str, str]) -> str:
     return "; ".join(f"{name}={value}" for name, value in cookies.items())
 
 
+def extract_cookie_session_expiry(cookies: dict[str, str]) -> float | None:
+    """Extract session expiry (epoch seconds) from ``jps_session_*`` cookies."""
+    for name, raw in cookies.items():
+        if not name.startswith("jps_session_"):
+            continue
+        try:
+            value = float(raw)
+        except ValueError:
+            continue
+        if value <= 0:
+            continue
+        return value / 1000.0 if value > 1e12 else value
+    return None
+
+
 def extract_jwt_user_id(jwt_token: str | None) -> str | None:
     """Extract a user identifier from a JWT payload without verifying signatures."""
     if not jwt_token or jwt_token.count(".") < 2:
@@ -145,7 +160,11 @@ class UppclApiClient:
         self._cookies = parse_cookie_header(cookie_header)
         self._jwt = (jwt or "").strip() or None
         self._tenant_code = (tenant_code or DEFAULT_TENANT_CODE).strip()
-        self._session_expires_at = session_expires_at
+        self._session_expires_at = (
+            session_expires_at
+            if session_expires_at is not None
+            else extract_cookie_session_expiry(self._cookies)
+        )
         self._on_session_update = on_session_update
         self._timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_SECONDS)
 
@@ -312,10 +331,14 @@ class UppclApiClient:
                             sub_tenant_code=sub_tenant_code,
                             allow_refresh=False,
                         )
-                    raise UppclAuthError("UPPCL session expired or rejected (HTTP 401)")
+                    raise UppclAuthError(
+                        f"UPPCL session expired or rejected (HTTP 401) on {path}"
+                    )
 
                 if resp.status == 403:
-                    raise UppclAuthError("UPPCL access denied (HTTP 403)")
+                    raise UppclAuthError(
+                        f"UPPCL access denied (HTTP 403) on {path}"
+                    )
 
                 if 300 <= resp.status < 400:
                     raise UppclConnectionError(
@@ -352,8 +375,9 @@ class UppclApiClient:
         params: dict[str, Any] | None = None,
         tenant_code: str | None = None,
         sub_tenant_code: str | None = None,
+        fail_on_auth: bool = False,
     ) -> tuple[Any, EndpointProbe]:
-        """Call an optional read endpoint and never fail the whole refresh cycle."""
+        """Call a read endpoint and return redacted probe metadata."""
         try:
             status, payload = await self._request(
                 method,
@@ -365,7 +389,11 @@ class UppclApiClient:
                 sub_tenant_code=sub_tenant_code,
             )
         except UppclAuthError:
-            raise
+            if fail_on_auth:
+                raise
+            return None, EndpointProbe(
+                endpoint=path, status=401, ok=False, error="HTTP 401"
+            )
         except UppclError as err:
             return None, EndpointProbe(
                 endpoint=path, status=None, ok=False, error=type(err).__name__
@@ -408,8 +436,13 @@ class UppclApiClient:
         return None
 
     async def async_get_sites(self, user_id: str | None = None) -> list[dict[str, Any]]:
-        """Fetch linked smart meter sites for the authenticated user."""
-        resolved_user_id = user_id or await self.async_get_user_id()
+        """Fetch linked smart meter sites for the authenticated user.
+
+        Calls ``site/search`` directly because ``user/search`` now requires an
+        encrypted payload on UPPCL's portal; ``site/search`` returns ``userId``
+        inside each site record.
+        """
+        resolved_user_id = user_id or extract_jwt_user_id(self._jwt)
         body: dict[str, Any] = {
             "isActive": True,
             "expire": True,
@@ -449,6 +482,7 @@ class UppclApiClient:
                 "year": str(year),
                 "uom": "KWH",
             },
+            fail_on_auth=True,
         )
         rows = [
             r for r in data if isinstance(r, dict)
@@ -488,6 +522,7 @@ class UppclApiClient:
                 "to": end.strftime("%Y-%m-%dT23:59:59+05:30"),
                 "uom": "KWH",
             },
+            fail_on_auth=True,
         )
         rows = [
             r for r in data if isinstance(r, dict)
@@ -706,7 +741,6 @@ class UppclApiClient:
             json_body={
                 "status": "active",
                 "tenants": ["uppcl", tenant_id],
-                "types": ["Announcements", "Offers", "Info", "Alerts", "Updates"],
             },
         )
         rows = [

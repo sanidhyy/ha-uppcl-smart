@@ -13,6 +13,7 @@ from custom_components.uppcl_smart.api import (
     UppclApiClient,
     UppclAuthError,
     UppclConnectionError,
+    extract_cookie_session_expiry,
     extract_jwt_user_id,
     format_cookie_header,
     parse_cookie_header,
@@ -175,3 +176,75 @@ async def test_probe_handles_204_and_404_gracefully() -> None:
     assert probe_ok.keys == ["energyExportKWH"]
     assert "8.57" not in repr(probe_ok)
     assert isinstance(aiohttp.ClientTimeout(total=1), aiohttp.ClientTimeout)
+
+
+def test_extract_cookie_session_expiry() -> None:
+    """Extract ms/s session expiry from jps_session_* cookies."""
+    assert extract_cookie_session_expiry(
+        {"jps_session_jiourja": "1798369468170"}
+    ) == pytest.approx(1798369468.17)
+    assert extract_cookie_session_expiry(
+        {"jps_session_user": "1798369468"}
+    ) == pytest.approx(1798369468.0)
+    assert extract_cookie_session_expiry({"other": "123"}) is None
+
+
+async def test_get_sites_skips_user_search_and_keeps_default_tenant() -> None:
+    """site/search is called directly without user/search."""
+    session = _FakeSession(
+        [
+            _FakeResponse(
+                200,
+                {
+                    "code": 200,
+                    "data": [
+                        {
+                            "connectionId": "CONN1",
+                            "tenantCode": "different-uuid",
+                        }
+                    ],
+                },
+            )
+        ]
+    )
+    client = UppclApiClient(
+        session,  # type: ignore[arg-type]
+        "jps_at_jiourja=tok; jps_session_jiourja=1800000000000",
+    )
+    sites = await client.async_get_sites()
+    assert len(sites) == 1
+    assert len(session.calls) == 1
+    assert session.calls[0]["url"].endswith("/site/search")
+    tenant_hdr = session.calls[0]["headers"]["tenantid"]
+    assert "b3ba0ab0-05bc-11f0-bf77-932b3a8bb3cd" in tenant_hdr
+    assert client.session_expires_at == pytest.approx(1800000000.0)
+
+
+async def test_optional_probe_401_does_not_raise_and_error_names_path() -> None:
+    """Optional probe records HTTP 401 without raising; core probe names path."""
+    session = _FakeSession(
+        [
+            _FakeResponse(401, {"message": "Invalid token"}),
+            _FakeResponse(401, {"message": "refresh failed"}),
+            _FakeResponse(401, {"message": "Invalid token"}),
+            _FakeResponse(401, {"message": "refresh failed"}),
+        ]
+    )
+    client = UppclApiClient(session, "jps_at_jiourja=tok")  # type: ignore[arg-type]
+    data, probe = await client.async_probe("POST", "site/solarTrend")
+    assert data is None
+    assert probe.status == 401
+    assert probe.ok is False
+
+    with pytest.raises(UppclAuthError, match="eventsummary/aggregate"):
+        await client.async_probe("POST", "eventsummary/aggregate", fail_on_auth=True)
+
+
+async def test_landing_announcements_omits_types() -> None:
+    """announcements/landing/search omits invalid types list."""
+    session = _FakeSession([_FakeResponse(200, {"data": []})])
+    client = UppclApiClient(session, "jps_at_jiourja=tok")  # type: ignore[arg-type]
+    rows, probe = await client.async_get_landing_announcements("mvvnltwo")
+    assert rows == []
+    assert probe.ok is True
+    assert "types" not in session.calls[0]["json"]
