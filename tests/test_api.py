@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 from typing import Any
 
 import aiohttp
 import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from custom_components.uppcl_smart import auth
 from custom_components.uppcl_smart.api import (
     UppclApiClient,
     UppclAuthError,
@@ -92,6 +97,81 @@ def test_extract_jwt_user_id() -> None:
     token = f"hdr.{payload}.sig"
     assert extract_jwt_user_id(token) == "user-1"
     assert extract_jwt_user_id("not-a-jwt") is None
+
+
+async def test_sign_in_sends_a_solved_challenge_and_sealed_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reuse the challenge on a key registration retry and retain both cookies."""
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public_key = private_key.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    monkeypatch.setattr(
+        auth, "UPPCL_SEAL_PUBLIC_KEY", base64.b64encode(public_key).decode()
+    )
+
+    challenge = {
+        "algorithm": "SHA-256",
+        "challenge": hashlib.sha256(b"test-salt7").hexdigest(),
+        "salt": "test-salt",
+        "signature": "test-signature",
+        "maxnumber": 7,
+    }
+    session = _FakeSession(
+        [
+            _FakeResponse(200, challenge),
+            _FakeResponse(200),
+            _FakeResponse(409, {"code": "ENC_KEY_UNKNOWN"}),
+            _FakeResponse(200),
+            _FakeResponse(
+                200,
+                {"data": {"expires": 2_000_000_000_000}},
+                set_cookies=[
+                    "jps_at_test=access; Path=/; Secure; HttpOnly",
+                    "jps_rt_test=refresh; Path=/accounts/api/auth/refresh; Secure",
+                ],
+            ),
+            _FakeResponse(200, {"data": [{"connectionId": "test-meter"}]}),
+            _FakeResponse(200, {"data": {"expires": 2_000_000_001_000}}),
+        ]
+    )
+    client = UppclApiClient(session, "")  # type: ignore[arg-type]
+
+    await client.async_login("test-user", "test-password")
+    first_registration, first_login, registration, login = session.calls[1:5]
+    assert registration["json"]["kid"] != first_registration["json"]["kid"]
+    assert login["headers"]["x-enc-kid"] == registration["json"]["kid"]
+    token = login["headers"]["captchatoken"]
+    assert token == first_login["headers"]["captchatoken"]
+    proof = json.loads(base64.b64decode(token))
+    assert proof["number"] == 7
+    assert proof["signature"] == challenge["signature"]
+
+    key = private_key.decrypt(
+        base64.b64decode(registration["json"]["wrappedKey"]),
+        padding.OAEP(
+            mgf=padding.MGF1(hashes.SHA256()),
+            algorithm=hashes.SHA256(),
+            label=None,
+        ),
+    )
+    plaintext = AESGCM(key).decrypt(
+        base64.urlsafe_b64decode(login["json"]["iv"] + "=="),
+        base64.urlsafe_b64decode(login["json"]["payload"] + "=="),
+        None,
+    )
+    assert json.loads(plaintext) == {
+        "username": "test-user",
+        "password": "test-password",
+        "roleType": "user",
+    }
+    assert client.session_expires_at == 2_000_000_000
+    assert await client.async_get_sites() == [{"connectionId": "test-meter"}]
+    assert session.calls[-1]["headers"]["Cookie"] == "jps_at_test=access"
+    assert await client.async_refresh_session()
+    assert "jps_rt_test=refresh" in session.calls[-1]["headers"]["Cookie"]
+    assert all(call["allow_redirects"] is False for call in session.calls)
 
 
 async def test_refresh_on_401_and_persist_cookies() -> None:

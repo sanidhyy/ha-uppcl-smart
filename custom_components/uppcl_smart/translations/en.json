@@ -3,12 +3,10 @@
     "step": {
       "user": {
         "title": "Connect to UPPCL SMART",
-        "description": "Sign in to uppcl.sem.jio.com in your browser, then paste the Cookie request header. Cookies are refreshed automatically for up to 60 days without storing your password.",
+        "description": "Sign in with your UPPCL SMART account. Home Assistant saves your session cookies.",
         "data": {
-          "cookie": "Browser Cookie header",
-          "user_id": "User ID (optional, auto-detected)",
-          "tenant_code": "Tenant UUID (optional)",
-          "jwt": "Legacy JWT token (optional)"
+          "username": "UPPCL SMART username",
+          "password": "UPPCL SMART password"
         }
       },
       "pick_site": {
@@ -20,15 +18,16 @@
       },
       "reauth_confirm": {
         "title": "Reauthenticate UPPCL SMART",
-        "description": "Your UPPCL session has expired (typically every 60 days). Sign in to uppcl.sem.jio.com in your browser and paste the fresh Cookie header.",
+        "description": "Your UPPCL session has expired. Sign in with the account linked to this meter.",
         "data": {
-          "cookie": "Fresh Cookie header",
-          "jwt": "Legacy JWT token (optional)"
+          "username": "UPPCL SMART username",
+          "password": "UPPCL SMART password"
         }
       }
     },
     "error": {
-      "invalid_auth": "UPPCL rejected this session cookie. Sign in again in your browser and copy the fresh Cookie header.",
+      "invalid_auth": "UPPCL rejected the sign-in. Check your username and password and try again.",
+      "wrong_meter": "This UPPCL account does not have access to the configured meter.",
       "cannot_connect": "Unable to reach UPPCL SMART. Try again shortly.",
       "no_sites": "No active smart meter connections were returned for this account."
     },

@@ -21,11 +21,12 @@ Read-only Home Assistant custom integration for UPPCL SMART smart meters (`uppcl
 
 ## Authentication
 
-1. Sign in to `https://uppcl.sem.jio.com/uppclsmart/` normally in your browser.
-2. Open DevTools -> Network, click any authenticated request to `/accounts/api/...`, and copy its `Cookie` request header.
-3. Paste that value into the **Browser Cookie header** field when adding the integration.
-4. Home Assistant tracks expiry from the `jps_session_*` cookie, calls `POST /accounts/api/auth/refresh` before expiry (when the account has a refresh cookie, up to 60 days; web sessions without a refresh cookie last ~24 hours), and prompts you to **Reauthenticate** when expired.
+1. In Home Assistant, add **UPPCL Smart Meter** and enter your UPPCL SMART username and password.
+2. If your account has multiple meters, select the one to add.
+3. Home Assistant saves the session cookies and uses UPPCL's refresh endpoint when a refresh cookie is available. When the session expires, select **Reauthenticate** and sign in again.
+
+Credentials are sent directly to UPPCL and are used only for the sign-in request.
 
 ## Credits
 
-API surface documented by [`Harry-kp/uppcl-pro-app`](https://github.com/Harry-kp/uppcl-pro-app).
+The sign-in flow was adapted from [Bijli Saathi (uppcl-pro-app)](https://github.com/Harry-kp/uppcl-pro-app). See its [MIT license](docs/uppcl-pro-app-LICENSE).

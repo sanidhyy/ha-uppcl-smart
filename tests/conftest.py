@@ -47,7 +47,7 @@ def _install_ha_stubs() -> None:
 
     helpers = _module("homeassistant.helpers")
     aiohttp_client = _module("homeassistant.helpers.aiohttp_client")
-    aiohttp_client.async_get_clientsession = lambda hass: None
+    aiohttp_client.async_create_clientsession = lambda hass, **kwargs: None
     update_coordinator = _module("homeassistant.helpers.update_coordinator")
     update_coordinator.DataUpdateCoordinator = type(
         "DataUpdateCoordinator",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import aiohttp
 import voluptuous as vol
 from homeassistant.config_entries import (
     ConfigEntry,
@@ -11,8 +12,9 @@ from homeassistant.config_entries import (
     ConfigFlowResult,
     OptionsFlow,
 )
+from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import callback
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.aiohttp_client import async_create_clientsession
 from homeassistant.helpers.selector import (
     TextSelector,
     TextSelectorConfig,
@@ -39,8 +41,13 @@ from .const import (
     DOMAIN,
 )
 
-COOKIE_SELECTOR = TextSelector(
-    TextSelectorConfig(type=TextSelectorType.PASSWORD, multiline=False)
+LOGIN_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_USERNAME): TextSelector(),
+        vol.Required(CONF_PASSWORD): TextSelector(
+            TextSelectorConfig(type=TextSelectorType.PASSWORD)
+        ),
+    }
 )
 
 
@@ -53,33 +60,21 @@ def _site_title(site: dict[str, Any]) -> str:
 
 def _entry_data_from_site(
     site: dict[str, Any],
-    cookie: str,
-    jwt: str | None,
-    user_id: str | None,
-    session_expires_at: float | None,
-    tenant_code: str = DEFAULT_TENANT_CODE,
+    session_data: dict[str, Any],
 ) -> dict[str, Any]:
-    data: dict[str, Any] = {
-        CONF_COOKIE: cookie,
+    return {
+        **session_data,
         CONF_SITE_ID: str(site.get("_id") or ""),
         CONF_CONNECTION_ID: str(
             site.get("connectionId") or site.get("name") or site.get("code") or ""
         ),
         CONF_DEVICE_ID: str(site.get("deviceId") or ""),
         CONF_TENANT_ID: str(site.get("tenantId") or ""),
-        # Always keep the portal header UUID (never site["tenantCode"], which
-        # fails auth with HTTP 401 Invalid token on eventsummary/etc.).
-        CONF_TENANT_CODE: tenant_code or DEFAULT_TENANT_CODE,
         CONF_DISCOM: str(site.get("discom") or ""),
-        CONF_USER_ID: str(site.get("userId") or user_id or ""),
+        CONF_USER_ID: str(site.get("userId") or ""),
         CONF_CONNECTION_TYPE: str(site.get("connectionType") or "unknown").lower(),
         CONF_DATA_SOURCE: str(site.get("dataSource") or ""),
     }
-    if jwt:
-        data[CONF_JWT] = jwt
-    if session_expires_at is not None:
-        data[CONF_SESSION_EXPIRES_AT] = session_expires_at
-    return data
 
 
 class UppclSmartConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -96,65 +91,56 @@ class UppclSmartConfigFlow(ConfigFlow, domain=DOMAIN):
     def __init__(self) -> None:
         """Initialize flow state."""
         self._sites: list[dict[str, Any]] = []
-        self._cookie: str = ""
-        self._jwt: str | None = None
-        self._user_id: str | None = None
-        self._tenant_code: str = DEFAULT_TENANT_CODE
-        self._session_expires_at: float | None = None
-        self._reauth_entry: ConfigEntry | None = None
+        self._session_data: dict[str, Any] = {}
+
+    async def _async_login(
+        self, user_input: dict[str, Any], tenant_code: str = DEFAULT_TENANT_CODE
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        session = async_create_clientsession(
+            self.hass, auto_cleanup=False, cookie_jar=aiohttp.DummyCookieJar()
+        )
+        try:
+            client = UppclApiClient(session, "", tenant_code=tenant_code)
+            await client.async_login(
+                user_input[CONF_USERNAME].strip(), user_input[CONF_PASSWORD]
+            )
+            sites = await client.async_get_sites()
+        finally:
+            session.detach()
+
+        session_data = {
+            CONF_COOKIE: client.cookie_header,
+            CONF_TENANT_CODE: client.tenant_code,
+            CONF_SESSION_EXPIRES_AT: client.session_expires_at,
+        }
+        if client.jwt:
+            session_data[CONF_JWT] = client.jwt
+        return sites, session_data
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Handle initial setup using browser session cookies."""
+        """Sign in to UPPCL SMART to discover meters."""
         errors: dict[str, str] = {}
-
         if user_input is not None:
-            cookie = str(user_input[CONF_COOKIE]).strip()
-            jwt = str(user_input.get(CONF_JWT) or "").strip() or None
-            user_id = str(user_input.get(CONF_USER_ID) or "").strip() or None
-            tenant_code = (
-                str(user_input.get(CONF_TENANT_CODE) or "").strip()
-                or DEFAULT_TENANT_CODE
-            )
-
-            session = async_get_clientsession(self.hass)
-            client = UppclApiClient(
-                session=session,
-                cookie_header=cookie,
-                jwt=jwt,
-                tenant_code=tenant_code,
-            )
-
             try:
-                sites = await client.async_get_sites(user_id)
+                sites, session_data = await self._async_login(user_input)
             except UppclAuthError:
                 errors["base"] = "invalid_auth"
             except UppclError:
                 errors["base"] = "cannot_connect"
             else:
-                if not sites:
-                    errors["base"] = "no_sites"
-                else:
+                if sites:
                     self._sites = sites
-                    self._cookie = client.cookie_header
-                    self._jwt = jwt
-                    self._user_id = user_id
-                    self._tenant_code = tenant_code
-                    self._session_expires_at = client.session_expires_at
+                    self._session_data = session_data
                     if len(sites) == 1:
                         return await self._create_entry_for_site(sites[0])
                     return await self.async_step_pick_site()
+                errors["base"] = "no_sites"
 
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_COOKIE): COOKIE_SELECTOR,
-                vol.Optional(CONF_USER_ID, default=""): str,
-                vol.Optional(CONF_TENANT_CODE, default=DEFAULT_TENANT_CODE): str,
-                vol.Optional(CONF_JWT, default=""): COOKIE_SELECTOR,
-            }
+        return self.async_show_form(
+            step_id="user", data_schema=LOGIN_SCHEMA, errors=errors
         )
-        return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
 
     async def async_step_pick_site(
         self, user_input: dict[str, Any] | None = None
@@ -173,14 +159,7 @@ class UppclSmartConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _create_entry_for_site(
         self, site: dict[str, Any]
     ) -> ConfigFlowResult:
-        data = _entry_data_from_site(
-            site,
-            self._cookie,
-            self._jwt,
-            self._user_id,
-            self._session_expires_at,
-            self._tenant_code,
-        )
+        data = _entry_data_from_site(site, self._session_data)
         unique_id = data[CONF_CONNECTION_ID] or data[CONF_DEVICE_ID]
         await self.async_set_unique_id(unique_id)
         self._abort_if_unique_id_configured()
@@ -189,62 +168,45 @@ class UppclSmartConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_reauth(
         self, entry_data: dict[str, Any]
     ) -> ConfigFlowResult:
-        """Start reauthentication when the 60-day refresh cookie expires."""
-        self._reauth_entry = self.hass.config_entries.async_get_entry(
-            self.context["entry_id"]
-        )
+        """Start reauthentication when the current session expires."""
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Accept fresh browser session cookies during reauthentication."""
+        """Sign in again and update the session for the existing meter."""
         errors: dict[str, str] = {}
-        entry = self._reauth_entry
-
-        if user_input is not None and entry is not None:
-            cookie = str(user_input[CONF_COOKIE]).strip()
-            jwt = str(user_input.get(CONF_JWT) or "").strip() or None
+        if user_input is not None:
+            entry = self._get_reauth_entry()
             tenant_code = entry.data.get(CONF_TENANT_CODE, DEFAULT_TENANT_CODE)
-            user_id = entry.data.get(CONF_USER_ID) or None
-
-            session = async_get_clientsession(self.hass)
-            client = UppclApiClient(
-                session=session,
-                cookie_header=cookie,
-                jwt=jwt,
-                tenant_code=tenant_code,
-            )
             try:
-                sites = await client.async_get_sites(user_id)
+                sites, session_data = await self._async_login(user_input, tenant_code)
             except UppclAuthError:
                 errors["base"] = "invalid_auth"
             except UppclError:
                 errors["base"] = "cannot_connect"
             else:
-                if not sites:
-                    errors["base"] = "no_sites"
-                else:
-                    new_data = dict(entry.data)
-                    new_data[CONF_COOKIE] = client.cookie_header
-                    if jwt:
-                        new_data[CONF_JWT] = jwt
-                    else:
-                        new_data.pop(CONF_JWT, None)
-                    if client.session_expires_at is not None:
-                        new_data[CONF_SESSION_EXPIRES_AT] = client.session_expires_at
-                    self.hass.config_entries.async_update_entry(entry, data=new_data)
-                    await self.hass.config_entries.async_reload(entry.entry_id)
-                    return self.async_abort(reason="reauth_successful")
+                meter_id = (
+                    entry.unique_id
+                    or entry.data.get(CONF_CONNECTION_ID)
+                    or entry.data.get(CONF_DEVICE_ID)
+                )
+                for site in sites:
+                    site_data = _entry_data_from_site(site, session_data)
+                    site_id = site_data[CONF_CONNECTION_ID] or site_data[CONF_DEVICE_ID]
+                    if not meter_id or site_id != meter_id:
+                        continue
+                    data = dict(entry.data)
+                    data.pop(CONF_JWT, None)
+                    data.update(site_data)
+                    if entry.update_listeners:
+                        self.hass.config_entries.async_update_entry(entry, data=data)
+                        return self.async_abort(reason="reauth_successful")
+                    return self.async_update_reload_and_abort(entry, data=data)
+                errors["base"] = "wrong_meter" if sites else "no_sites"
 
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_COOKIE): COOKIE_SELECTOR,
-                vol.Optional(CONF_JWT, default=""): COOKIE_SELECTOR,
-            }
-        )
         return self.async_show_form(
-            step_id="reauth_confirm", data_schema=schema, errors=errors
+            step_id="reauth_confirm", data_schema=LOGIN_SCHEMA, errors=errors
         )
 
 

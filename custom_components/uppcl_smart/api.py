@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import time
@@ -12,6 +13,7 @@ from typing import Any
 
 import aiohttp
 
+from .auth import new_seal_key, seal_body, solve_altcha
 from .const import (
     ACCOUNTS_API_URL,
     BOOTSTRAP_API_URL,
@@ -137,13 +139,7 @@ def _summarize_payload(data: Any) -> tuple[int | None, list[str]]:
 
 
 class UppclApiClient:
-    """Read-only HTTP client for UPPCL SMART using user-provided session cookies.
-
-    Initial sign-in is performed manually by the user in a browser because
-    UPPCL's login endpoints use an ALTCHA proof-of-work gate. Once signed in,
-    this client renews the 24-hour session via ``POST auth/refresh`` for the
-    server's 60-day refresh-cookie window.
-    """
+    """HTTP client for UPPCL SMART sign-in and read-only telemetry."""
 
     def __init__(
         self,
@@ -174,6 +170,11 @@ class UppclApiClient:
         return format_cookie_header(self._cookies)
 
     @property
+    def jwt(self) -> str | None:
+        """Return the legacy JWT if the server issued one."""
+        return self._jwt
+
+    @property
     def session_expires_at(self) -> float | None:
         """Return the estimated session expiry epoch timestamp in seconds."""
         return self._session_expires_at
@@ -198,6 +199,7 @@ class UppclApiClient:
         tenant_code: str | None = None,
         sub_tenant_code: str | None = None,
         include_auth: bool = True,
+        include_refresh_cookie: bool = False,
     ) -> dict[str, str]:
         code = tenant_code or self._tenant_code or DEFAULT_TENANT_CODE
         headers = {
@@ -212,8 +214,17 @@ class UppclApiClient:
         if sub_tenant_code:
             headers["subTenantCode"] = sub_tenant_code
         if include_auth:
-            if self._cookies:
-                headers["Cookie"] = self.cookie_header
+            cookies = (
+                self._cookies
+                if include_refresh_cookie
+                else {
+                    name: value
+                    for name, value in self._cookies.items()
+                    if not name.startswith("jps_rt_")
+                }
+            )
+            if cookies:
+                headers["Cookie"] = format_cookie_header(cookies)
             if self._jwt:
                 headers["token"] = self._jwt
                 headers["authorization"] = f"Bearer {self._jwt}"
@@ -242,12 +253,101 @@ class UppclApiClient:
         if self._on_session_update is not None:
             await self._on_session_update(self.cookie_header, self._session_expires_at)
 
+    async def async_login(self, username: str, password: str) -> None:
+        """Sign in once with a fresh challenge and sealed credentials."""
+        headers = self._build_headers(include_auth=False)
+        headers["Cache-Control"] = "no-store"
+        try:
+            async with self._session.request(
+                "GET",
+                f"{ACCOUNTS_API_URL}/altcha/createAltCaptcha",
+                headers=headers,
+                timeout=self._timeout,
+                allow_redirects=False,
+            ) as response:
+                if response.status != 200:
+                    raise UppclConnectionError(
+                        "UPPCL could not provide a login challenge"
+                    )
+                challenge = await response.json(content_type=None)
+            if not isinstance(challenge, dict):
+                raise UppclConnectionError("UPPCL returned an invalid login challenge")
+            proof = await asyncio.to_thread(solve_altcha, challenge)
+            await self._async_submit_login(
+                {**headers, "captchatoken": proof},
+                {"username": username, "password": password, "roleType": "user"},
+            )
+        except (aiohttp.ClientError, KeyError, TimeoutError, ValueError) as err:
+            raise UppclConnectionError("UPPCL sign-in could not complete") from err
+
+    async def _async_submit_login(
+        self, headers: dict[str, str], credentials: dict[str, str]
+    ) -> None:
+        timeout = aiohttp.ClientTimeout(total=60)
+        for attempt in range(2):
+            kid, key, wrapped_key = await asyncio.to_thread(new_seal_key)
+            async with self._session.post(
+                f"{ACCOUNTS_API_URL}/crypto/session-key",
+                headers={
+                    "Content-Type": "application/json",
+                    "apikey": UPPCL_API_KEY,
+                    "Cache-Control": "no-store",
+                },
+                json={"kid": kid, "wrappedKey": wrapped_key},
+                timeout=timeout,
+                allow_redirects=False,
+            ) as response:
+                if not 200 <= response.status < 300:
+                    raise UppclConnectionError("UPPCL could not register the login key")
+
+            async with self._session.post(
+                f"{ACCOUNTS_API_URL}/auth/v2/login",
+                headers={**headers, "x-enc-kid": kid},
+                json=seal_body(key, credentials),
+                timeout=timeout,
+                allow_redirects=False,
+            ) as response:
+                if response.status == 409 and (
+                    "ENC_KEY_UNKNOWN" in await response.text()
+                ):
+                    if attempt == 0:
+                        continue
+                    raise UppclConnectionError("UPPCL did not retain the login key")
+                if response.status in {400, 401, 403, 409, 422}:
+                    raise UppclAuthError("UPPCL rejected the sign-in")
+                if response.status != 200:
+                    raise UppclConnectionError("UPPCL could not sign in")
+
+                result = await response.json(content_type=None)
+                data = result.get("data") if isinstance(result, dict) else None
+                data = data if isinstance(data, dict) else {}
+                token = data.get("token")
+                self._jwt = token if isinstance(token, str) and token else None
+                self._cookies.clear()
+                self._merge_set_cookies(response)
+                if not self._cookies and not self._jwt:
+                    raise UppclAuthError("UPPCL did not issue a sign-in session")
+
+                expires = data.get("expires")
+                if isinstance(expires, int | float) and expires > 0:
+                    self._session_expires_at = (
+                        expires / 1000 if expires > 1e12 else float(expires)
+                    )
+                else:
+                    self._session_expires_at = (
+                        extract_cookie_session_expiry(self._cookies)
+                        or time.time() + SESSION_DEFAULT_TTL_SECONDS
+                    )
+                return
+
     async def async_refresh_session(self, *, tenant_code: str | None = None) -> bool:
         """Renew the 24-hour session cookie via ``POST auth/refresh``."""
         if not self._cookies and not self._jwt:
             return False
         url = f"{ACCOUNTS_API_URL}/auth/refresh"
-        headers = self._build_headers(tenant_code=tenant_code)
+        headers = self._build_headers(
+            tenant_code=tenant_code, include_refresh_cookie=True
+        )
         try:
             async with self._session.post(
                 url,

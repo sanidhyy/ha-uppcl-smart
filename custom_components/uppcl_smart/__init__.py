@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from aiohttp import DummyCookieJar
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
 from .api import UppclApiClient, UppclAuthError, UppclError
 from .const import (
@@ -28,7 +29,7 @@ type UppclConfigEntry = ConfigEntry[UppclDataCoordinator]
 
 async def async_setup_entry(hass: HomeAssistant, entry: UppclConfigEntry) -> bool:
     """Set up UPPCL Smart Meter from a config entry."""
-    session = async_get_clientsession(hass)
+    session = async_create_clientsession(hass, cookie_jar=DummyCookieJar())
     client = UppclApiClient(
         session=session,
         cookie_header=entry.data[CONF_COOKIE],

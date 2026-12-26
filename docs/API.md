@@ -1,10 +1,10 @@
 # UPPCL SMART API Notes
 
-This integration only calls read endpoints and `POST /accounts/api/auth/refresh` against `https://uppcl.sem.jio.com`.
+This integration calls read and authentication endpoints against `https://uppcl.sem.jio.com`.
 
 ## Session model
 
-- Initial login (`auth/v2/login`, `auth/v2/login/otp`) is gated by ALTCHA proof-of-work and sealed request bodies, so the user performs initial login in a browser.
+- Password sign-in completes UPPCL's ALTCHA challenge and seals the credentials before submitting the login request.
 - Since Nov 2026, authenticated sessions are cookie-based (24-hour access cookie renewed by a 60-day refresh cookie via `POST /accounts/api/auth/refresh`).
 - Every request includes the public SPA client identifier (`apikey`) and `tenantid: {"isMultiLevel": true, "code": "<portal UUID>"}`. **Do not** replace the header UUID with `site.tenantCode`, which causes HTTP `401 Invalid token` on telemetry endpoints.
 - Redirects are disabled (`allow_redirects=False`) on cookie-bearing requests.
