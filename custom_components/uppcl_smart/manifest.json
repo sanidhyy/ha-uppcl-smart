@@ -1,0 +1,12 @@
+{
+  "domain": "uppcl_smart",
+  "name": "UPPCL Smart Meter",
+  "codeowners": ["@sanidhyy"],
+  "config_flow": true,
+  "documentation": "https://github.com/sanidhyy/ha-uppcl-smart",
+  "integration_type": "hub",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/sanidhyy/ha-uppcl-smart/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}

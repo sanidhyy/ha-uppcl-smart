@@ -1,0 +1,104 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to UPPCL SMART",
+        "description": "Sign in to uppcl.sem.jio.com in your browser, then paste the Cookie request header. Cookies are refreshed automatically for up to 60 days without storing your password.",
+        "data": {
+          "cookie": "Browser Cookie header",
+          "user_id": "User ID (optional, auto-detected)",
+          "tenant_code": "Tenant UUID (optional)",
+          "jwt": "Legacy JWT token (optional)"
+        }
+      },
+      "pick_site": {
+        "title": "Select smart meter",
+        "description": "Multiple smart meter connections were found on this account.",
+        "data": {
+          "site": "Smart meter"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate UPPCL SMART",
+        "description": "Your UPPCL session has expired (typically every 60 days). Sign in to uppcl.sem.jio.com in your browser and paste the fresh Cookie header.",
+        "data": {
+          "cookie": "Fresh Cookie header",
+          "jwt": "Legacy JWT token (optional)"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "UPPCL rejected this session cookie. Sign in again in your browser and copy the fresh Cookie header.",
+      "cannot_connect": "Unable to reach UPPCL SMART. Try again shortly.",
+      "no_sites": "No active smart meter connections were returned for this account."
+    },
+    "abort": {
+      "already_configured": "This smart meter is already configured.",
+      "reauth_successful": "Reauthentication succeeded."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "latest_import_kwh": { "name": "Grid import (latest day)" },
+      "latest_import_kvah": { "name": "Grid import apparent (latest day)" },
+      "latest_export_kwh": { "name": "Grid export (latest day)" },
+      "latest_export_kvah": { "name": "Grid export apparent (latest day)" },
+      "latest_net_kwh": { "name": "Grid net (latest day)" },
+      "latest_net_kvah": { "name": "Grid net apparent (latest day)" },
+      "latest_import_pf": { "name": "Import power factor (latest day)" },
+      "latest_export_pf": { "name": "Export power factor (latest day)" },
+      "latest_power_kw": { "name": "Peak power (latest day)" },
+      "latest_power_kva": { "name": "Peak apparent power (latest day)" },
+      "latest_voltage": { "name": "Voltage (latest day)" },
+      "latest_data_date": { "name": "Latest data date" },
+      "month_import_kwh": { "name": "Grid import this month" },
+      "month_import_kvah": { "name": "Grid import apparent this month" },
+      "month_export_kwh": { "name": "Grid export this month" },
+      "month_export_kvah": { "name": "Grid export apparent this month" },
+      "month_net_kwh": { "name": "Grid net this month" },
+      "month_net_kvah": { "name": "Grid net apparent this month" },
+      "month_avg_consumption": { "name": "Average daily import this month" },
+      "month_max_consumption": { "name": "Maximum daily import this month" },
+      "month_max_power": { "name": "Maximum power this month" },
+      "month_missing_days": { "name": "Missing days this month" },
+      "year_import_kwh": { "name": "Grid import this year" },
+      "year_import_kvah": { "name": "Grid import apparent this year" },
+      "year_export_kwh": { "name": "Grid export this year" },
+      "year_export_kvah": { "name": "Grid export apparent this year" },
+      "year_net_kwh": { "name": "Grid net this year" },
+      "year_net_kvah": { "name": "Grid net apparent this year" },
+      "year_latest_power_factor": { "name": "Monthly power factor" },
+      "best_export_day_kwh": { "name": "Best export day" },
+      "highest_import_day_kwh": { "name": "Highest import day" },
+      "days_recorded": { "name": "Days recorded" },
+      "solar_trend_latest": { "name": "Solar trend latest" },
+      "prepaid_balance": { "name": "Prepaid balance" },
+      "latest_daily_charge": { "name": "Latest daily charge" },
+      "latest_daily_closing_balance": { "name": "Latest closing balance" },
+      "outstanding_balance": { "name": "Outstanding balance" },
+      "latest_invoice_amount": { "name": "Latest invoice amount" },
+      "latest_invoice_date": { "name": "Latest invoice date" },
+      "latest_due_date": { "name": "Latest due date" },
+      "latest_invoice_paid_amount": { "name": "Latest invoice paid" },
+      "invoice_count": { "name": "Invoice count" },
+      "latest_payment_amount": { "name": "Latest payment amount" },
+      "latest_payment_date": { "name": "Latest payment date" },
+      "usage_budget": { "name": "Usage budget" },
+      "alarm_count": { "name": "Meter alarms (30d)" },
+      "alert_count": { "name": "App alerts (30d)" },
+      "open_ticket_count": { "name": "Open tickets" },
+      "announcement_count": { "name": "Active announcements" },
+      "connection_type": { "name": "Connection type" },
+      "sanctioned_load": { "name": "Sanctioned load" },
+      "meter_phase": { "name": "Meter phase" },
+      "meter_type": { "name": "Meter type" },
+      "data_source": { "name": "Data source" },
+      "session_expires": { "name": "Session expiry" },
+      "endpoints_ok": { "name": "Endpoints healthy" }
+    },
+    "binary_sensor": {
+      "net_exporter_latest_day": { "name": "Net exporter (latest day)" },
+      "active_downtime": { "name": "Service downtime" }
+    }
+  }
+}
