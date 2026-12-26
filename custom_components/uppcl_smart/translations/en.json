@@ -37,6 +37,18 @@
       "reauth_successful": "Reauthentication succeeded."
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Estimated tariff rates",
+        "description": "Optional per-kWh rates used to compute estimated cost sensors and external Recorder cost statistics for the Energy dashboard (set to 0 to disable).",
+        "data": {
+          "import_rate": "Grid import rate (per kWh)",
+          "export_rate": "Grid export compensation rate (per kWh)"
+        }
+      }
+    }
+  },
   "entity": {
     "sensor": {
       "latest_import_kwh": { "name": "Grid import (latest day)" },
@@ -68,6 +80,19 @@
       "year_net_kwh": { "name": "Grid net this year" },
       "year_net_kvah": { "name": "Grid net apparent this year" },
       "year_latest_power_factor": { "name": "Monthly power factor" },
+      "last_month_import_kwh": { "name": "Grid import last month" },
+      "last_month_export_kwh": { "name": "Grid export last month" },
+      "last_month_net_kwh": { "name": "Grid net last month" },
+      "last_month_power_factor": { "name": "Power factor last month" },
+      "latest_import_cost": { "name": "Estimated import cost (latest day)" },
+      "latest_export_credit": { "name": "Estimated export credit (latest day)" },
+      "latest_net_cost": { "name": "Estimated net cost (latest day)" },
+      "month_import_cost": { "name": "Estimated import cost this month" },
+      "month_export_credit": { "name": "Estimated export credit this month" },
+      "month_net_cost": { "name": "Estimated net cost this month" },
+      "year_import_cost": { "name": "Estimated import cost this year" },
+      "year_export_credit": { "name": "Estimated export credit this year" },
+      "year_net_cost": { "name": "Estimated net cost this year" },
       "best_export_day_kwh": { "name": "Best export day" },
       "highest_import_day_kwh": { "name": "Highest import day" },
       "days_recorded": { "name": "Days recorded" },
@@ -93,6 +118,10 @@
       "meter_phase": { "name": "Meter phase" },
       "meter_type": { "name": "Meter type" },
       "data_source": { "name": "Data source" },
+      "solution_name": { "name": "Solution name" },
+      "meter_installation_date": { "name": "Meter installation date" },
+      "connection_date": { "name": "Connection date" },
+      "paperless_bill": { "name": "Paperless billing" },
       "session_expires": { "name": "Session expiry" },
       "endpoints_ok": { "name": "Endpoints healthy" }
     },
