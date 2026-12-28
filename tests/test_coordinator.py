@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import date
 
+import pytest
+
 from custom_components.uppcl_smart.const import REDACT_KEYS
 from custom_components.uppcl_smart.coordinator import (
     _compute_cost,
@@ -124,6 +126,23 @@ def test_parse_daily_rows_and_derived_metrics() -> None:
     assert first.export_pf == round(9.957 / 9.98, 3)
     assert first.power_kw == 2.25
     assert first.power_kva == 2.25
+
+
+@pytest.mark.parametrize(
+    "value", [float("nan"), "NaN", float("inf"), "-Infinity", {"value": "NaN"}]
+)
+def test_parse_daily_rows_rejects_nonfinite_power_factor(value: object) -> None:
+    """Treat non-finite power factors as missing while keeping valid metrics."""
+    row = {
+        "date": "2026-11-08",
+        "powerFactor": value,
+        "energyImportKWH": {"value": "1,234.5"},
+        "energyExportKWH": {"value": 0},
+    }
+    (point,) = parse_daily_rows([row])
+    assert point.power_factor is None
+    assert point.import_kwh == 1234.5
+    assert point.export_kwh == 0.0
 
 
 def test_parse_date_formats() -> None:
