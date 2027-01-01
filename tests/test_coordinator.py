@@ -3,11 +3,23 @@
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import frame
 
-from custom_components.uppcl_smart.const import REDACT_KEYS
+from custom_components.uppcl_smart.api import UppclApiClient
+from custom_components.uppcl_smart.const import (
+    CONF_COOKIE,
+    CONF_IMPORT_RATE,
+    CONF_SESSION_EXPIRES_AT,
+    REDACT_KEYS,
+)
 from custom_components.uppcl_smart.coordinator import (
+    UppclDataCoordinator,
     _compute_cost,
     _compute_net_cost,
     _extract_appliances,
@@ -18,6 +30,44 @@ from custom_components.uppcl_smart.coordinator import (
     _slugify,
     parse_daily_rows,
 )
+
+
+async def test_cookie_refresh_keeps_the_active_coordinator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Persist refreshed cookies without reloading or overwriting reauthentication."""
+    hass = HomeAssistant(str(tmp_path))
+    monkeypatch.setattr(frame, "report_usage", Mock())
+    entry = Mock(spec=ConfigEntry)
+    entry.entry_id = "test-entry"
+    entry.data = {CONF_COOKIE: "old"}
+    entry.options = {}
+    hass.config_entries = Mock()
+    hass.config_entries.async_reload = AsyncMock()
+
+    def update_entry(config_entry: ConfigEntry, *, data: dict) -> None:
+        config_entry.data = data
+
+    hass.config_entries.async_update_entry.side_effect = update_entry
+    coordinator = UppclDataCoordinator(hass, entry, Mock(spec=UppclApiClient), {})
+
+    await coordinator.async_persist_session("refreshed", 1234)
+    await coordinator.async_reload_on_entry_change(hass, entry)
+    assert entry.data == {CONF_COOKIE: "refreshed", CONF_SESSION_EXPIRES_AT: 1234}
+    hass.config_entries.async_reload.assert_not_awaited()
+
+    entry.options = {CONF_IMPORT_RATE: 6}
+    await coordinator.async_reload_on_entry_change(hass, entry)
+    hass.config_entries.async_reload.assert_awaited_once_with(entry.entry_id)
+    hass.config_entries.async_reload.reset_mock()
+    entry.options = {}
+
+    entry.data = {CONF_COOKIE: "signed-in"}
+    await coordinator.async_persist_session("stale-cookie", 1235)
+    await coordinator.async_reload_on_entry_change(hass, entry)
+    assert entry.data == {CONF_COOKIE: "signed-in"}
+    hass.config_entries.async_reload.assert_awaited_once_with(entry.entry_id)
+
 
 # Redacted sample matching the verified MVVNL/Polaris daily payload shape.
 SAMPLE_DAILY_ROWS = [

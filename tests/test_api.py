@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from custom_components.uppcl_smart import auth
 from custom_components.uppcl_smart.api import (
     UppclApiClient,
+    UppclApiKeyError,
     UppclAuthError,
     UppclConnectionError,
     extract_cookie_session_expiry,
@@ -81,6 +82,24 @@ class _FakeSession:
         return self._pop(method, url, kwargs)
 
 
+_CHALLENGE = {
+    "algorithm": "SHA-256",
+    "challenge": hashlib.sha256(b"test-salt7").hexdigest(),
+    "salt": "test-salt",
+    "signature": "test-signature",
+    "maxnumber": 7,
+}
+
+
+def _client_with_api_key(
+    session: _FakeSession, cookies: str = "", **kwargs: Any
+) -> UppclApiClient:
+    client = UppclApiClient(session, cookies, **kwargs)  # type: ignore[arg-type]
+    client._api_key = "already-issued-key"
+    client._api_key_renew_at = float("inf")
+    return client
+
+
 def test_parse_and_format_cookie_header() -> None:
     """Cookie attributes are ignored while auth cookies are preserved."""
     parsed = parse_cookie_header(
@@ -111,16 +130,13 @@ async def test_sign_in_sends_a_solved_challenge_and_sealed_credentials(
         auth, "UPPCL_SEAL_PUBLIC_KEY", base64.b64encode(public_key).decode()
     )
 
-    challenge = {
-        "algorithm": "SHA-256",
-        "challenge": hashlib.sha256(b"test-salt7").hexdigest(),
-        "salt": "test-salt",
-        "signature": "test-signature",
-        "maxnumber": 7,
-    }
     session = _FakeSession(
         [
-            _FakeResponse(200, challenge),
+            _FakeResponse(200, _CHALLENGE),
+            _FakeResponse(
+                200, {"data": {"apiKey": "issued-key", "expiresInSeconds": 60}}
+            ),
+            _FakeResponse(200, _CHALLENGE),
             _FakeResponse(200),
             _FakeResponse(409, {"code": "ENC_KEY_UNKNOWN"}),
             _FakeResponse(200),
@@ -139,14 +155,21 @@ async def test_sign_in_sends_a_solved_challenge_and_sealed_credentials(
     client = UppclApiClient(session, "")  # type: ignore[arg-type]
 
     await client.async_login("test-user", "test-password")
-    first_registration, first_login, registration, login = session.calls[1:5]
+    bootstrap_challenge, bootstrap, login_challenge = session.calls[:3]
+    assert bootstrap["url"].endswith("/bootstrap/api/auth-session/init")
+    assert "apikey" not in bootstrap_challenge["headers"]
+    assert "apikey" not in bootstrap["headers"]
+    assert login_challenge["headers"]["apikey"] == "issued-key"
+    first_registration, first_login, registration, login = session.calls[3:7]
     assert registration["json"]["kid"] != first_registration["json"]["kid"]
     assert login["headers"]["x-enc-kid"] == registration["json"]["kid"]
+    assert registration["headers"]["apikey"] == "issued-key"
+    assert login["headers"]["apikey"] == "issued-key"
     token = login["headers"]["captchatoken"]
     assert token == first_login["headers"]["captchatoken"]
     proof = json.loads(base64.b64decode(token))
     assert proof["number"] == 7
-    assert proof["signature"] == challenge["signature"]
+    assert proof["signature"] == _CHALLENGE["signature"]
 
     key = private_key.decrypt(
         base64.b64decode(registration["json"]["wrappedKey"]),
@@ -171,7 +194,36 @@ async def test_sign_in_sends_a_solved_challenge_and_sealed_credentials(
     assert session.calls[-1]["headers"]["Cookie"] == "jps_at_test=access"
     assert await client.async_refresh_session()
     assert "jps_rt_test=refresh" in session.calls[-1]["headers"]["Cookie"]
+    assert session.calls[-1]["headers"]["apikey"] == "issued-key"
     assert all(call["allow_redirects"] is False for call in session.calls)
+
+
+async def test_api_key_renews_for_existing_login_session() -> None:
+    """Acquire fresh API credentials independently of the user session."""
+    session = _FakeSession(
+        [
+            _FakeResponse(200, _CHALLENGE),
+            _FakeResponse(
+                200,
+                {"data": {"apiKey": "new-key", "expiresInSeconds": 60}},
+                set_cookies=["api-session=test; Secure; HttpOnly"],
+            ),
+            _FakeResponse(200, {"data": [{"connectionId": "CONN1"}]}),
+        ]
+    )
+    client = _client_with_api_key(session, "access=existing")
+    client._api_key_renew_at = 0
+
+    assert await client.async_get_sites() == [{"connectionId": "CONN1"}]
+    challenge, bootstrap, request = session.calls
+    assert bootstrap["url"].endswith("/bootstrap/api/auth-session/init")
+    assert all("apikey" not in call["headers"] for call in (challenge, bootstrap))
+    assert request["headers"]["apikey"] == "new-key"
+    assert parse_cookie_header(request["headers"]["Cookie"]) == {
+        "api-session": "test",
+        "access": "existing",
+    }
+    assert client.cookie_header == "access=existing"
 
 
 async def test_refresh_on_401_and_persist_cookies() -> None:
@@ -192,8 +244,8 @@ async def test_refresh_on_401_and_persist_cookies() -> None:
             _FakeResponse(200, {"code": 200, "data": [{"connectionId": "CONN1"}]}),
         ]
     )
-    client = UppclApiClient(
-        session,  # type: ignore[arg-type]
+    client = _client_with_api_key(
+        session,
         "access=old_tok; refresh=ref_tok",
         on_session_update=on_update,
     )
@@ -215,7 +267,7 @@ async def test_401_after_failed_refresh_raises_auth_error() -> None:
             _FakeResponse(401, {"message": "refresh expired"}),
         ]
     )
-    client = UppclApiClient(session, "access=old; refresh=dead")  # type: ignore[arg-type]
+    client = _client_with_api_key(session, "access=old; refresh=dead")
     with pytest.raises(UppclAuthError):
         await client.async_get_sites("user-1")
 
@@ -223,9 +275,48 @@ async def test_401_after_failed_refresh_raises_auth_error() -> None:
 async def test_redirect_is_rejected() -> None:
     """Never follow redirects carrying session cookies."""
     session = _FakeSession([_FakeResponse(302)])
-    client = UppclApiClient(session, "access=tok")  # type: ignore[arg-type]
+    client = _client_with_api_key(session, "access=tok")
     with pytest.raises(UppclConnectionError):
         await client.async_get_sites("user-1")
+
+
+async def test_invalid_api_key_is_reported_as_a_connection_error() -> None:
+    """Surface key rejection from both site lookup and endpoint probes."""
+    error = {"code": 400, "message": "Invalid API Key."}
+    session = _FakeSession(
+        [_FakeResponse(400, error), _FakeResponse(400, error), _FakeResponse(400)]
+    )
+    client = _client_with_api_key(session)
+
+    with pytest.raises(UppclApiKeyError, match="integration API key"):
+        await client.async_get_sites()
+    assert client._api_key_renew_at == 0
+    client._api_key_renew_at = float("inf")
+    with pytest.raises(UppclApiKeyError, match="integration API key"):
+        await client.async_probe("POST", "eventsummary/search")
+    client._api_key_renew_at = float("inf")
+    _, probe = await client.async_probe("POST", "eventsummary/search")
+    assert not probe.ok
+    assert probe.status == 400
+
+
+async def test_login_distinguishes_api_key_rejection_from_bad_credentials() -> None:
+    """Treat the login endpoint's API key error as an integration failure."""
+    session = _FakeSession(
+        [
+            _FakeResponse(200),
+            _FakeResponse(400, {"code": 400, "message": "Invalid API Key."}),
+            _FakeResponse(200),
+            _FakeResponse(401, {"message": "Invalid credentials"}),
+        ]
+    )
+    client = UppclApiClient(session, "")  # type: ignore[arg-type]
+    credentials = {"username": "test-user", "password": "test-password"}
+
+    with pytest.raises(UppclApiKeyError, match="integration API key"):
+        await client._async_submit_login({}, credentials)
+    with pytest.raises(UppclAuthError, match="rejected the sign-in"):
+        await client._async_submit_login({}, credentials)
 
 
 async def test_probe_handles_204_and_404_gracefully() -> None:
@@ -237,7 +328,7 @@ async def test_probe_handles_204_and_404_gracefully() -> None:
             _FakeResponse(200, {"data": [{"energyExportKWH": {"value": 8.57}}]}),
         ]
     )
-    client = UppclApiClient(session, "access=tok")  # type: ignore[arg-type]
+    client = _client_with_api_key(session, "access=tok")
 
     data_204, probe_204 = await client.async_probe("POST", "site/solarTrend")
     assert data_204 is None
@@ -287,8 +378,8 @@ async def test_get_sites_skips_user_search_and_keeps_default_tenant() -> None:
             )
         ]
     )
-    client = UppclApiClient(
-        session,  # type: ignore[arg-type]
+    client = _client_with_api_key(
+        session,
         "jps_at_jiourja=tok; jps_session_jiourja=1800000000000",
     )
     sites = await client.async_get_sites()
@@ -310,7 +401,7 @@ async def test_optional_probe_401_does_not_raise_and_error_names_path() -> None:
             _FakeResponse(401, {"message": "refresh failed"}),
         ]
     )
-    client = UppclApiClient(session, "jps_at_jiourja=tok")  # type: ignore[arg-type]
+    client = _client_with_api_key(session, "jps_at_jiourja=tok")
     data, probe = await client.async_probe("POST", "site/solarTrend")
     assert data is None
     assert probe.status == 401
@@ -323,7 +414,7 @@ async def test_optional_probe_401_does_not_raise_and_error_names_path() -> None:
 async def test_landing_announcements_omits_types() -> None:
     """announcements/landing/search omits invalid types list."""
     session = _FakeSession([_FakeResponse(200, {"data": []})])
-    client = UppclApiClient(session, "jps_at_jiourja=tok")  # type: ignore[arg-type]
+    client = _client_with_api_key(session, "jps_at_jiourja=tok")
     rows, probe = await client.async_get_landing_announcements("mvvnltwo")
     assert rows == []
     assert probe.ok is True

@@ -27,6 +27,7 @@
     },
     "error": {
       "invalid_auth": "UPPCL rejected the sign-in. Check your username and password and try again.",
+      "invalid_api_key": "UPPCL rejected the integration's API key.",
       "wrong_meter": "This UPPCL account does not have access to the configured meter.",
       "cannot_connect": "Unable to reach UPPCL SMART. Try again shortly.",
       "no_sites": "No active smart meter connections were returned for this account."

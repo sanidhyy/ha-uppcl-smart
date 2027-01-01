@@ -21,7 +21,7 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
-from .api import UppclApiClient, UppclAuthError, UppclError
+from .api import UppclApiClient, UppclApiKeyError, UppclAuthError, UppclError
 from .const import (
     CONF_CONNECTION_ID,
     CONF_CONNECTION_TYPE,
@@ -125,6 +125,8 @@ class UppclSmartConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             try:
                 sites, session_data = await self._async_login(user_input)
+            except UppclApiKeyError:
+                errors["base"] = "invalid_api_key"
             except UppclAuthError:
                 errors["base"] = "invalid_auth"
             except UppclError:
@@ -181,6 +183,8 @@ class UppclSmartConfigFlow(ConfigFlow, domain=DOMAIN):
             tenant_code = entry.data.get(CONF_TENANT_CODE, DEFAULT_TENANT_CODE)
             try:
                 sites, session_data = await self._async_login(user_input, tenant_code)
+            except UppclApiKeyError:
+                errors["base"] = "invalid_api_key"
             except UppclAuthError:
                 errors["base"] = "invalid_auth"
             except UppclError:

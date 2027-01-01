@@ -12,9 +12,6 @@ BASE_URL = "https://uppcl.sem.jio.com"
 ACCOUNTS_API_URL = f"{BASE_URL}/accounts/api"
 BOOTSTRAP_API_URL = f"{BASE_URL}/bootstrap/api"
 
-# Public client identifier bundled in the official uppcl.sem.jio.com SPA.
-# It identifies the web client, not a user account.
-UPPCL_API_KEY = "5ab6ef2e-5051-4923-aa65-dc82883af26b"
 DEFAULT_TENANT_CODE = "b3ba0ab0-05bc-11f0-bf77-932b3a8bb3cd"
 
 IST = ZoneInfo("Asia/Kolkata")

@@ -15,7 +15,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import EndpointProbe, UppclApiClient, UppclAuthError, UppclError
+from .api import (
+    EndpointProbe,
+    UppclApiClient,
+    UppclApiKeyError,
+    UppclAuthError,
+    UppclError,
+)
 from .const import (
     AGGREGATE_LOOKBACK_DAYS,
     CONF_COOKIE,
@@ -208,7 +214,7 @@ class UppclSnapshot:
     alert_count: int | None = None
     open_ticket_count: int | None = None
     announcement_count: int | None = None
-    active_downtime: bool = False
+    active_downtime: bool | None = None
     downtime_message: str | None = None
     appliances_kwh: dict[str, float] = field(default_factory=dict)
     probes: list[EndpointProbe] = field(default_factory=list)
@@ -344,6 +350,8 @@ class UppclDataCoordinator(DataUpdateCoordinator[UppclSnapshot]):
             update_interval=UPDATE_INTERVAL,
         )
         self.entry = entry
+        self._entry_data = dict(entry.data)
+        self._entry_options = dict(entry.options)
         self.client = client
         self.site = site
         self.connection_id = str(
@@ -363,15 +371,26 @@ class UppclDataCoordinator(DataUpdateCoordinator[UppclSnapshot]):
         """Return the external Recorder statistic ID for a metric."""
         return f"{DOMAIN}:{self._stat_slug}_{metric}"
 
+    async def async_reload_on_entry_change(
+        self, hass: HomeAssistant, entry: ConfigEntry
+    ) -> None:
+        """Reload for options and reauthentication, skipping internal cookie writes."""
+        if entry.options != self._entry_options or entry.data != self._entry_data:
+            await hass.config_entries.async_reload(entry.entry_id)
+
     async def async_persist_session(
         self, cookie_header: str, expires_at: float | None
     ) -> None:
         """Persist refreshed cookies and expiry back to the config entry."""
-        new_data = dict(self.entry.data)
+        if self.entry.data != self._entry_data:
+            # An in-flight request can finish after reauthentication updates the entry.
+            return
+        new_data = dict(self._entry_data)
         new_data[CONF_COOKIE] = cookie_header
         if expires_at is not None:
             new_data[CONF_SESSION_EXPIRES_AT] = expires_at
-        if new_data != self.entry.data:
+        if new_data != self._entry_data:
+            self._entry_data = new_data
             self.hass.config_entries.async_update_entry(self.entry, data=new_data)
 
     async def _async_update_data(self) -> UppclSnapshot:
@@ -387,7 +406,7 @@ class UppclDataCoordinator(DataUpdateCoordinator[UppclSnapshot]):
             if self.user_id:
                 try:
                     sites = await self.client.async_get_sites(self.user_id)
-                except UppclAuthError:
+                except (UppclApiKeyError, UppclAuthError):
                     raise
                 except UppclError:
                     sites = []
@@ -514,7 +533,9 @@ class UppclDataCoordinator(DataUpdateCoordinator[UppclSnapshot]):
             # Downtime & announcements.
             downtime_raw, p = await self.client.async_get_downtime_announcement()
             probes.append(p)
-            active_downtime, downtime_message = _parse_downtime(downtime_raw)
+            active_downtime, downtime_message = (
+                _parse_downtime(downtime_raw) if p.ok else (None, None)
+            )
 
             announcements, p = await self.client.async_get_landing_announcements(
                 self.tenant_id
@@ -526,6 +547,9 @@ class UppclDataCoordinator(DataUpdateCoordinator[UppclSnapshot]):
             raise ConfigEntryAuthFailed(str(err)) from err
         except UppclError as err:
             raise UpdateFailed(str(err)) from err
+
+        if not any(probe.ok for probe in probes):
+            raise UpdateFailed("No UPPCL data endpoints responded successfully")
 
         # Current-month rollups from daily series.
         current_month_points = [
